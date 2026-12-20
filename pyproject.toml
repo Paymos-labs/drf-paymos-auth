@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "drf-paymos-auth"
+version = "1.0.0"
+description = "Fail-closed Django REST Framework authentication, permissions, webhook verifier, replay stores, RFC 9457 ProblemDetails, and HMAC-SHA256 API signer for Paymos"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+  { name = "Alex Volkov", email = "alex@paymos.io" },
+  { name = "Paymos Labs", email = "support@paymos.io" },
+]
+maintainers = [
+  { name = "Paymos Labs", email = "support@paymos.io" },
+]
+keywords = [
+  "django",
+  "djangorestframework",
+  "drf",
+  "authentication",
+  "paymos",
+  "payments",
+  "crypto",
+  "stablecoins",
+  "usdt",
+  "usdc",
+  "xaut",
+  "webhooks",
+  "hmac",
+  "fintech",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Framework :: Django",
+  "Framework :: Django :: 4.2",
+  "Framework :: Django :: 5.0",
+  "Framework :: Django :: 5.1",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Financial and Insurance Industry",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Office/Business :: Financial",
+  "Topic :: Security :: Cryptography",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
+dependencies = [
+  "Django>=4.2,<6",
+  "djangorestframework>=3.14,<4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "pyflakes>=3.2.0",
+  "build>=1.2.1",
+  "twine>=6.1.0",
+]
+
+[project.urls]
+Homepage = "https://paymos.io/docs/webhooks/verify"
+Documentation = "https://paymos.io/docs/webhooks/verify"
+Repository = "https://github.com/Paymos-labs/drf-paymos-auth"
+Issues = "https://github.com/Paymos-labs/drf-paymos-auth/issues"
+Changelog = "https://github.com/Paymos-labs/drf-paymos-auth/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["drf_paymos_auth"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/drf_paymos_auth",
+  "/tests",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/LICENSE",
+  "/SECURITY.md",
+  "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

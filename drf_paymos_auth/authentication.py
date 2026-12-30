@@ -110,7 +110,8 @@ from .webhook import (
     strict_json_loads,
     validate_content_encoding_values,
     validate_transfer_encoding_values,
-    verify_webhook_signature_detailed,
+    validate_webhook_secret_environment_parity,
+    verify_webhook_signature_with_matched_secrets,
     webhook_error_to_problem,
     webhook_error_to_response,
 )
@@ -1404,7 +1405,7 @@ class PaymosWebhookAuthentication(BaseAuthentication):
 
             # 8. Resolve primary + rotated previous secret fail-closed and verify HMAC in constant time.
             primary_secret, previous_secret = self._resolve_secrets(request, view, url_kwargs)
-            result = verify_webhook_signature_detailed(
+            result, matched_secrets = verify_webhook_signature_with_matched_secrets(
                 raw_bytes,
                 sig_header,
                 primary_secret,
@@ -1421,7 +1422,9 @@ class PaymosWebhookAuthentication(BaseAuthentication):
                     reason=result.reason or "invalid_signature",
                 )
 
-            # 9. Strictly decode UTF-8 / RFC 8259 JSON and validate canonical webhook envelope.
+            # 9. Strictly decode UTF-8 / RFC 8259 JSON, validate canonical webhook envelope,
+            #    and enforce explicit whsec_live_/whsec_test_ matched secret vs strict boolean
+            #    data.is_test parity strictly BEFORE replay-store lease acquisition.
             require_known = self._resolve_bool_option(
                 self._require_known_event_type,
                 view,
@@ -1434,6 +1437,7 @@ class PaymosWebhookAuthentication(BaseAuthentication):
                 require_known_event_type=require_known,
                 signature_timestamp=result.timestamp,
             )
+            validate_webhook_secret_environment_parity(event.data, matched_secrets)
 
             # 10. Atomic replay-store lease acquisition with ownership token.
             reject_replays = self._resolve_bool_option(

@@ -1243,3 +1243,212 @@ def test_l3_raw_parser_wraps_webhook_error_into_drf_api_exception() -> None:
     assert exc_info.value.status_code == 413
     assert exc_info.value.default_code == "payload_too_large"
 
+
+# ---------------------------------------------------------------------------
+# 7. Wave 10 R10-A5-07: Explicit whsec_live_/whsec_test_ Environment Parity
+# ---------------------------------------------------------------------------
+
+
+def test_r10_a5_07_drf_explicit_prefix_environment_parity_before_replay_store() -> None:
+    """R10-A5-07: PaymosWebhookAuthentication enforces matched whsec_live_/whsec_test_ vs strict bool data.is_test."""
+    from drf_paymos_auth.webhook import (
+        WebhookEnvironmentMismatchError,
+        classify_webhook_secret_environment,
+        validate_webhook_secret_environment_parity,
+        verify_webhook_signature_with_matched_secrets,
+    )
+
+    live_primary = "whsec_live_drf_primary_1"
+    live_previous = "whsec_live_drf_previous_0"
+    test_secret = "whsec_test_drf_sandbox_1"
+    generic_secret = "whsec_generic_drf_legacy_1"
+
+    assert classify_webhook_secret_environment(live_primary) is False
+    assert classify_webhook_secret_environment(test_secret) is True
+    assert classify_webhook_secret_environment(generic_secret) is None
+
+    for bad_data in (
+        {},
+        {"is_test": None},
+        {"is_test": 1},
+        {"is_test": 0},
+        {"is_test": "true"},
+        {"is_test": "false"},
+        {"is_test": []},
+    ):
+        with pytest.raises(WebhookEnvironmentMismatchError):
+            validate_webhook_secret_environment_parity(bad_data, live_primary)
+        with pytest.raises(WebhookEnvironmentMismatchError):
+            validate_webhook_secret_environment_parity(bad_data, test_secret)
+
+    factory = APIRequestFactory()
+    live_store = InMemoryPaymosReplayStore()
+    view_calls: list[str] = []
+
+    class LiveWebhookView(PaymosWebhookAPIView):
+        paymos_webhook_secret = live_primary
+        paymos_previous_webhook_secret = live_previous
+        paymos_replay_store = live_store
+        paymos_reject_replays = True
+        paymos_now_provider = staticmethod(lambda: FIXED_NOW)
+
+        def post(self, request: Any) -> Response:
+            view_calls.append(request.paymos_event.event_id)
+            return Response({"ok": True, "event_id": request.paymos_event.event_id, "key_slot": request.user.key_slot})
+
+    # 1. whsec_live_* rejects sandbox bool, missing, None, 1, 0, "true", "false" with HTTP 403 BEFORE replay store!
+    bad_live_datas: list[dict[str, Any]] = [
+        {"invoice_id": "inv_1", "is_test": True},
+        {"invoice_id": "inv_2"},
+        {"invoice_id": "inv_3", "is_test": None},
+        {"invoice_id": "inv_4", "is_test": 0},
+        {"invoice_id": "inv_5", "is_test": 1},
+        {"invoice_id": "inv_6", "is_test": "false"},
+        {"invoice_id": "inv_7", "is_test": "true"},
+    ]
+    for data in bad_live_datas:
+        body = _make_event_bytes("evt_drf_live_nopollute", data=data)
+        for sec in (live_primary, live_previous):
+            sig = build_webhook_signature_header(sec, FIXED_NOW, body)
+            req = factory.post(
+                "/webhooks/live/",
+                data=body,
+                content_type="application/json",
+                HTTP_X_WEBHOOK_SIGNATURE=sig,
+            )
+            resp = LiveWebhookView.as_view()(req)
+            resp.render()
+            _assert_problem_headers(resp, 403, "environment_mismatch")
+            assert sec not in resp.content.decode("utf-8")
+    assert live_store.has_seen("evt_drf_live_nopollute") is False
+    assert view_calls == []
+
+    # 2. Direct authenticator raises PaymosWebhookAPIException(status_code=403, default_code="environment_mismatch")
+    auth = PaymosWebhookAuthentication(
+        webhook_secret=live_primary,
+        previous_webhook_secret=test_secret,
+        replay_store=live_store,
+        now_provider=lambda: FIXED_NOW,
+    )
+    mismatch_body = _make_event_bytes("evt_drf_auth_403", data={"invoice_id": "inv_a", "is_test": True})
+    mismatch_req = factory.post(
+        "/webhooks/direct/",
+        data=mismatch_body,
+        content_type="application/json",
+        HTTP_X_WEBHOOK_SIGNATURE=build_webhook_signature_header(live_primary, FIXED_NOW, mismatch_body),
+    )
+    with pytest.raises(PaymosWebhookAPIException) as exc_info:
+        auth.authenticate(mismatch_req)
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.default_code == "environment_mismatch"
+    assert live_store.has_seen("evt_drf_auth_403") is False
+
+    # Dual-v1 matching BOTH whsec_live_* and whsec_test_* also fails closed with 403 PaymosWebhookAPIException
+    dual_body = _make_event_bytes("evt_drf_dual_ambig", data={"invoice_id": "inv_d", "is_test": False})
+    dual_sig = build_webhook_signature_header(live_primary, FIXED_NOW, dual_body, secondary_secret=test_secret)
+    res_dual, matched_dual = verify_webhook_signature_with_matched_secrets(
+        dual_body,
+        dual_sig,
+        live_primary,
+        previous_webhook_secret=test_secret,
+        now_seconds=FIXED_NOW,
+    )
+    assert res_dual.valid is True
+    assert set(matched_dual) == {live_primary, test_secret}
+    dual_req = factory.post(
+        "/webhooks/direct/",
+        data=dual_body,
+        content_type="application/json",
+        HTTP_X_WEBHOOK_SIGNATURE=dual_sig,
+    )
+    with pytest.raises(PaymosWebhookAPIException) as dual_exc:
+        auth.authenticate(dual_req)
+    assert dual_exc.value.status_code == 403
+    assert dual_exc.value.default_code == "environment_mismatch"
+    assert live_store.has_seen("evt_drf_dual_ambig") is False
+
+    # 3. Same event_id with matching is_test=False via rotated previous whsec_live_* succeeds -> 200
+    ok_live_body = _make_event_bytes("evt_drf_live_nopollute", data={"invoice_id": "inv_1", "is_test": False})
+    ok_live_req = factory.post(
+        "/webhooks/live/",
+        data=ok_live_body,
+        content_type="application/json",
+        HTTP_X_WEBHOOK_SIGNATURE=build_webhook_signature_header(live_previous, FIXED_NOW, ok_live_body),
+    )
+    ok_live_resp = LiveWebhookView.as_view()(ok_live_req)
+    assert ok_live_resp.status_code == 200
+    assert ok_live_resp.data == {"ok": True, "event_id": "evt_drf_live_nopollute", "key_slot": "previous"}
+    assert live_store.has_seen("evt_drf_live_nopollute") is True
+
+    # 4. whsec_test_* rejects is_test=False (403) and accepts is_test=True (200)
+    test_store = InMemoryPaymosReplayStore()
+
+    class TestWebhookView(PaymosWebhookAPIView):
+        paymos_webhook_secret = test_secret
+        paymos_replay_store = test_store
+        paymos_now_provider = staticmethod(lambda: FIXED_NOW)
+
+        def post(self, request: Any) -> Response:
+            return Response({"ok": True, "event_id": request.paymos_event.event_id})
+
+    prod_body = _make_event_bytes("evt_drf_test_1", data={"invoice_id": "inv_t", "is_test": False})
+    r_t403 = TestWebhookView.as_view()(
+        factory.post(
+            "/webhooks/test/",
+            data=prod_body,
+            content_type="application/json",
+            HTTP_X_WEBHOOK_SIGNATURE=build_webhook_signature_header(test_secret, FIXED_NOW, prod_body),
+        )
+    )
+    r_t403.render()
+    _assert_problem_headers(r_t403, 403, "environment_mismatch")
+    assert test_store.has_seen("evt_drf_test_1") is False
+
+    test_ok_body = _make_event_bytes("evt_drf_test_1", data={"invoice_id": "inv_t", "is_test": True})
+    r_tok = TestWebhookView.as_view()(
+        factory.post(
+            "/webhooks/test/",
+            data=test_ok_body,
+            content_type="application/json",
+            HTTP_X_WEBHOOK_SIGNATURE=build_webhook_signature_header(test_secret, FIXED_NOW, test_ok_body),
+        )
+    )
+    assert r_tok.status_code == 200
+    assert test_store.has_seen("evt_drf_test_1") is True
+
+    # 5. Mixed rotation (generic primary + whsec_live_ previous): generic stays backwards compatible
+    mixed_store = InMemoryPaymosReplayStore()
+
+    class MixedWebhookView(PaymosWebhookAPIView):
+        paymos_webhook_secret = generic_secret
+        paymos_previous_webhook_secret = live_previous
+        paymos_replay_store = mixed_store
+        paymos_now_provider = staticmethod(lambda: FIXED_NOW)
+
+        def post(self, request: Any) -> Response:
+            return Response({"ok": True, "event_id": request.paymos_event.event_id})
+
+    no_flag_body = _make_event_bytes("evt_drf_mixed_1", data={"invoice_id": "inv_m"})
+    r_m403 = MixedWebhookView.as_view()(
+        factory.post(
+            "/webhooks/mixed/",
+            data=no_flag_body,
+            content_type="application/json",
+            HTTP_X_WEBHOOK_SIGNATURE=build_webhook_signature_header(live_previous, FIXED_NOW, no_flag_body),
+        )
+    )
+    r_m403.render()
+    _assert_problem_headers(r_m403, 403, "environment_mismatch")
+    assert mixed_store.has_seen("evt_drf_mixed_1") is False
+
+    r_mok = MixedWebhookView.as_view()(
+        factory.post(
+            "/webhooks/mixed/",
+            data=no_flag_body,
+            content_type="application/json",
+            HTTP_X_WEBHOOK_SIGNATURE=build_webhook_signature_header(generic_secret, FIXED_NOW, no_flag_body),
+        )
+    )
+    assert r_mok.status_code == 200
+    assert mixed_store.has_seen("evt_drf_mixed_1") is True
+

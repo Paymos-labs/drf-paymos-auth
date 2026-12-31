@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "drf-paymos-auth"
-version = "1.0.1"
+version = "1.0.2"
 description = "Fail-closed Django REST Framework authentication, permissions, webhook verifier, replay stores, RFC 9457 ProblemDetails, and HMAC-SHA256 API signer for Paymos"
 readme = "README.md"
 license = "MIT"
